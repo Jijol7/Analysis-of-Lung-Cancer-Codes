@@ -1,0 +1,138 @@
+---
+title: "Regression Profiling"
+author: "Jijol Onesimos"
+date: "2026-02-09"
+output: html_document
+---
+
+```{r}
+rm(list = ls())
+
+library(data.table)
+library(profvis)
+
+setwd("~/Downloads")  
+
+```
+
+```{r}
+read_statecancer <- function(path) {
+  lines <- readLines(path, warn = FALSE)
+  header_idx <- which(grepl("County", lines) & grepl("FIPS", lines))[1]
+  if (is.na(header_idx)) stop("Header not found")
+
+  dt <- fread(
+    path,
+    skip = header_idx - 1,
+    fill = TRUE,
+    blank.lines.skip = TRUE,
+    na.strings = c("", "NA", "data not available", "Data not available")
+  )
+
+  # Remove footer lines like "Created by..."
+  firstcol <- names(dt)[1]
+  dt <- dt[!grepl("^Created by", as.character(dt[[firstcol]]))]
+
+  setnames(dt, make.unique(names(dt)))
+  dt
+}
+
+death_dt <- read_statecancer("death.csv")
+
+dim(death_dt)
+```
+
+```{r}
+names(death_dt)
+```
+
+```{r}
+setnames(
+  death_dt,
+  old = c(
+    "Age-Adjusted Death Rate([rate note]) - deaths per 100,000",
+    "2023 Rural-Urban Continuum Codes([rural urban note])",
+    "Lower CI (Rate)"
+  ),
+  new = c("mortality_rate", "rural_urban_code", "lower_ci_rate")
+)
+
+names(death_dt)
+
+```
+
+```{r}
+model_raw <- death_dt[, .(
+  mortality_rate,
+  rural_urban_code,
+  lower_ci_rate
+)]
+
+model_dt <- copy(model_raw)
+
+# Convert numeric columns
+model_dt[, mortality_rate := as.numeric(mortality_rate)]
+model_dt[, lower_ci_rate  := as.numeric(lower_ci_rate)]
+
+# Convert Rural/Urban to factor
+model_dt[, rural_urban_code := trimws(as.character(rural_urban_code))]
+model_dt[rural_urban_code %in% c("N/A", "NA", "", "data not available", "Data not available"),
+         rural_urban_code := NA_character_]
+model_dt[, rural_urban_code := as.factor(rural_urban_code)]
+
+# Keep valid rows
+model_dt <- model_dt[
+  !is.na(mortality_rate) &
+  !is.na(lower_ci_rate) &
+  !is.na(rural_urban_code)
+]
+
+dim(model_dt)
+table(model_dt$rural_urban_code)
+head(model_dt)
+
+```
+
+```{r}
+dim(model_dt)
+table(model_dt$rural_urban_code)
+```
+
+```{r}
+lm_base <- lm(mortality_rate ~ rural_urban_code + lower_ci_rate, data = model_dt)
+summary(lm_base)
+```
+
+```{r}
+t_before <- system.time({
+  lm(mortality_rate ~ rural_urban_code + lower_ci_rate, data = model_dt)
+})
+t_before
+```
+
+```{r}
+scaled_df <- as.data.frame(scale(model_dt[, .(mortality_rate, lower_ci_rate)]))
+scaled_df$rural_urban_code <- model_dt$rural_urban_code
+
+lm_scaled <- lm(mortality_rate ~ rural_urban_code + lower_ci_rate, data = scaled_df)
+
+importance <- sort(abs(coef(lm_scaled)[-1]), decreasing = TRUE)
+importance
+
+```
+
+```{r}
+profvis({
+  for (i in 1:5000) {
+    lm(mortality_rate ~ rural_urban_code + lower_ci_rate, data = model_dt)
+  }
+})
+```
+
+```{r}
+t_after <- system.time({
+  lm(mortality_rate ~ rural_urban_code + lower_ci_rate, data = model_dt)
+})
+t_after
+
+```
